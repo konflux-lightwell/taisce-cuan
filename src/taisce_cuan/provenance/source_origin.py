@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from taisce_cuan.sdist import canonicalize_name, compute_sha256
+from taisce_cuan.sdist import compute_sha256
 from taisce_cuan.source import AcquiredSourceArtifact
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,6 @@ def capture_source_origin(
     """Validate evidence state, preserve raw evidence files, and write
     source-origin.json."""
     root.mkdir(parents=True, exist_ok=True)
-    canonical = canonicalize_name(package)
 
     rhtl_index_path: Path | None = None
     if raw_rhtl_index is not None:
@@ -83,7 +82,7 @@ def capture_source_origin(
     rel_sdist_path = (
         sdist_path.relative_to(root).as_posix()
         if sdist_path.is_relative_to(root)
-        else f"downloads/{canonical}-{version}.tar.gz"
+        else f"downloads/{sdist_path.name}"
     )
 
     origin: dict[str, Any] = {

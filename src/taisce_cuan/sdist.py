@@ -24,6 +24,11 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+# Source-distribution archive extensions, most preferred first. These are the
+# only formats that flow end-to-end: packaging.parse_sdist_filename and the
+# downstream fromager normalization accept .tar.gz and .zip only.
+SDIST_EXTENSIONS = (".tar.gz", ".zip")
+
 
 def canonicalize_name(name: str) -> str:
     """Normalize package name according to PEP 503."""
@@ -107,7 +112,7 @@ def inspect_sdist_metadata(sdist_path: Path) -> tuple[str, str]:
 
     # 3. Fallback: Parse filename
     filename = sdist_path.name
-    for ext in (".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".tgz"):
+    for ext in SDIST_EXTENSIONS:
         if filename.endswith(ext):
             stem = filename[: -len(ext)]
             m = re.match(r"^([a-zA-Z0-9_.-]+?)-([0-9][a-zA-Z0-9_.+]*)$", stem)

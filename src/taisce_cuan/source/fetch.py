@@ -20,15 +20,60 @@ import hashlib
 import logging
 import re
 import tempfile
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 
-from taisce_cuan.sdist import canonicalize_name, compute_sha256
+from taisce_cuan.sdist import SDIST_EXTENSIONS, canonicalize_name, compute_sha256
 
 logger = logging.getLogger(__name__)
+
+
+def _extension_rank(filename: str) -> int:
+    """Return the preference rank of a filename's sdist extension.
+
+    Lower is more preferred; a filename without a recognized sdist extension
+    ranks last so it is never chosen over a real sdist.
+    """
+    lowered = filename.lower()
+    for rank, ext in enumerate(SDIST_EXTENSIONS):
+        if lowered.endswith(ext):
+            return rank
+    return len(SDIST_EXTENSIONS)
+
+
+def _sdist_extension(filename: str | None) -> str:
+    """Return the sdist archive extension for a filename, defaulting to .tar.gz."""
+    if filename:
+        lowered = filename.lower()
+        for ext in SDIST_EXTENSIONS:
+            if lowered.endswith(ext):
+                return ext
+    return ".tar.gz"
+
+
+def _select_best_sdist(
+    entries: Iterable[dict], include: Callable[[dict], bool]
+) -> dict | None:
+    """Return the included entry whose "filename" has the most-preferred extension.
+
+    Entries rejected by ``include`` or without a recognized sdist extension are
+    never selected. Returns None when no entry qualifies.
+    """
+    best_entry: dict | None = None
+    best_rank = len(SDIST_EXTENSIONS)
+    for entry in entries:
+        if not include(entry):
+            continue
+        rank = _extension_rank(entry.get("filename", ""))
+        if rank < best_rank:
+            best_entry = entry
+            best_rank = rank
+    return best_entry
+
 
 RHTL_SIMPLE_DEFAULT = (
     "https://packages.redhat.com/api/pypi/public-trusted-libraries/main/simple"
@@ -57,6 +102,7 @@ class SdistSourceInfo:
     size: int
     upload_time: str | None
     provenance_url: str | None = None
+    filename: str | None = None
 
 
 class SdistSourceFetcher:
@@ -105,26 +151,33 @@ class SdistSourceFetcher:
             # doesn't turn hyphens into \-, which breaks the [-_.] character class
             # when substituted.
             name_pat = r"[-_.]".join(re.escape(p) for p in canonical.split("-"))
-            pattern = re.compile(rf"^{name_pat}-{re.escape(version)}\.tar\.gz$", re.I)
-            for entry in data.get("files", []):
-                if pattern.match(entry.get("filename", "")):
-                    provenance = entry.get("provenance")
-                    if provenance is None:
-                        self.last_rhtl_reason = "not-advertised"
-                    elif not isinstance(provenance, str) or not provenance.strip():
-                        raise ValueError(
-                            f"Invalid provenance URL in RHTL index: {provenance!r}"
-                        )
-                    else:
-                        check_https(provenance)
-                    return SdistSourceInfo(
-                        "rhtl",
-                        entry["url"],
-                        entry.get("hashes", {}).get("sha256", ""),
-                        entry.get("size", 0),
-                        entry.get("upload-time"),
-                        provenance,
+            ext_pat = "|".join(re.escape(ext) for ext in SDIST_EXTENSIONS)
+            pattern = re.compile(
+                rf"^{name_pat}-{re.escape(version)}(?:{ext_pat})$", re.I
+            )
+            best_entry = _select_best_sdist(
+                data.get("files", []),
+                lambda entry: bool(pattern.match(entry.get("filename", ""))),
+            )
+            if best_entry is not None:
+                provenance = best_entry.get("provenance")
+                if provenance is None:
+                    self.last_rhtl_reason = "not-advertised"
+                elif not isinstance(provenance, str) or not provenance.strip():
+                    raise ValueError(
+                        f"Invalid provenance URL in RHTL index: {provenance!r}"
                     )
+                else:
+                    check_https(provenance)
+                return SdistSourceInfo(
+                    "rhtl",
+                    best_entry["url"],
+                    best_entry.get("hashes", {}).get("sha256", ""),
+                    best_entry.get("size", 0),
+                    best_entry.get("upload-time"),
+                    provenance,
+                    filename=best_entry.get("filename", ""),
+                )
             self.last_rhtl_reason = "not-advertised"
         except ValueError:
             raise
@@ -139,15 +192,19 @@ class SdistSourceFetcher:
             response = self._client.get(url)
             if response.status_code != 200:
                 return None
-            for entry in response.json().get("urls", []):
-                if entry.get("filename", "").endswith(".tar.gz"):
-                    return SdistSourceInfo(
-                        "pypi.org",
-                        entry["url"],
-                        entry.get("digests", {}).get("sha256", ""),
-                        entry.get("size", 0),
-                        entry.get("upload_time"),
-                    )
+            best_entry = _select_best_sdist(
+                response.json().get("urls", []),
+                lambda entry: entry.get("packagetype", "sdist") == "sdist",
+            )
+            if best_entry is not None:
+                return SdistSourceInfo(
+                    "pypi.org",
+                    best_entry["url"],
+                    best_entry.get("digests", {}).get("sha256", ""),
+                    best_entry.get("size", 0),
+                    best_entry.get("upload_time"),
+                    filename=best_entry.get("filename", ""),
+                )
         except Exception as exc:
             logger.warning("Error querying PyPI for %s %s: %s", package, version, exc)
         return None
@@ -236,7 +293,8 @@ class SdistSourceFetcher:
         root.mkdir(parents=True, exist_ok=True)
         downloads = root / "downloads"
         downloads.mkdir(parents=True, exist_ok=True)
-        dest = downloads / f"{canonicalize_name(package)}-{version}.tar.gz"
+        extension = _sdist_extension(selected.filename)
+        dest = downloads / f"{canonicalize_name(package)}-{version}{extension}"
         self.download_exact(selected.download_url, dest, selected.sha256, selected.size)
 
         if self.last_rhtl_index is not None:
