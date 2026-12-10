@@ -21,7 +21,6 @@ import logging
 import sys
 from pathlib import Path
 
-from taisce_cuan.sdist import canonicalize_name
 from taisce_cuan.source import SdistSourceFetcher
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -96,8 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.result_path:
-        canonical = canonicalize_name(args.package)
-        result = f"downloads/{canonical}-{args.version}.tar.gz"
+        result = sdist_path.relative_to(Path(args.output_dir)).as_posix()
         Path(args.result_path).write_text(result)
         logger.info("Tekton result written to %s: %s", args.result_path, result)
 

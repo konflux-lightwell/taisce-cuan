@@ -449,3 +449,149 @@ def test_rhtl_hyphenated_package_name_matches(tmp_path: Path):
     )
     _, selected, _ = fetcher.fetch("a2a-sdk", "1.1.0", tmp_path, registries="rhtl")
     assert selected.registry == "rhtl"
+
+
+def test_pypi_zip_only_sdist_is_resolved(tmp_path: Path):
+    """A release whose only PyPI sdist is a .zip must still be ingestible."""
+    archive = b"zip sdist bytes"
+    archive_url = "https://pypi.example/files/graphviz-0.20.3.zip"
+    pypi_data = {
+        "urls": [
+            {
+                "filename": "graphviz-0.20.3.zip",
+                "url": archive_url,
+                "packagetype": "sdist",
+                "digests": {"sha256": hashlib.sha256(archive).hexdigest()},
+                "size": len(archive),
+            }
+        ]
+    }
+
+    def handler(request):
+        if str(request.url) == "https://pypi.example/pypi/graphviz/0.20.3/json":
+            return httpx.Response(200, json=pypi_data, request=request)
+        if str(request.url) == archive_url:
+            return httpx.Response(200, content=archive, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    fetcher = SdistSourceFetcher(
+        "https://rhtl.example/simple", "https://pypi.example/pypi", client=client
+    )
+    dest, selected, _ = fetcher.fetch(
+        "graphviz", "0.20.3", tmp_path, registries="pypi.org"
+    )
+    assert selected.registry == "pypi.org"
+    assert dest.name == "graphviz-0.20.3.zip"
+    assert dest.read_bytes() == archive
+    origin = json.loads((tmp_path / "source-origin.json").read_text())
+    assert origin["acquired"]["path"] == "downloads/graphviz-0.20.3.zip"
+
+
+def test_pypi_prefers_tar_gz_over_zip(tmp_path: Path):
+    """When both a .tar.gz and a .zip sdist exist, the .tar.gz is preferred."""
+    tar_archive = b"tar gz sdist bytes"
+    zip_archive = b"zip sdist bytes"
+    tar_url = "https://pypi.example/files/demo-1.0.tar.gz"
+    zip_url = "https://pypi.example/files/demo-1.0.zip"
+    pypi_data = {
+        "urls": [
+            {
+                "filename": "demo-1.0.zip",
+                "url": zip_url,
+                "packagetype": "sdist",
+                "digests": {"sha256": hashlib.sha256(zip_archive).hexdigest()},
+                "size": len(zip_archive),
+            },
+            {
+                "filename": "demo-1.0.tar.gz",
+                "url": tar_url,
+                "packagetype": "sdist",
+                "digests": {"sha256": hashlib.sha256(tar_archive).hexdigest()},
+                "size": len(tar_archive),
+            },
+        ]
+    }
+
+    def handler(request):
+        if str(request.url) == "https://pypi.example/pypi/demo/1.0/json":
+            return httpx.Response(200, json=pypi_data, request=request)
+        if str(request.url) == tar_url:
+            return httpx.Response(200, content=tar_archive, request=request)
+        if str(request.url) == zip_url:
+            return httpx.Response(200, content=zip_archive, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    fetcher = SdistSourceFetcher(
+        "https://rhtl.example/simple", "https://pypi.example/pypi", client=client
+    )
+    dest, _, _ = fetcher.fetch("demo", "1.0", tmp_path, registries="pypi.org")
+    assert dest.name == "demo-1.0.tar.gz"
+    assert dest.read_bytes() == tar_archive
+
+
+def test_pypi_ignores_non_sdist_zip(tmp_path: Path):
+    """A bdist packaged as .zip must not be mistaken for a source distribution."""
+    pypi_data = {
+        "urls": [
+            {
+                "filename": "demo-1.0-py3.zip",
+                "url": "https://pypi.example/files/demo-1.0-py3.zip",
+                "packagetype": "bdist_dumb",
+                "digests": {"sha256": "0" * 64},
+                "size": 10,
+            }
+        ]
+    }
+
+    def handler(request):
+        if str(request.url) == "https://pypi.example/pypi/demo/1.0/json":
+            return httpx.Response(200, json=pypi_data, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    fetcher = SdistSourceFetcher(
+        "https://rhtl.example/simple", "https://pypi.example/pypi", client=client
+    )
+    with pytest.raises(RuntimeError, match="could not be resolved"):
+        fetcher.fetch("demo", "1.0", tmp_path, registries="pypi.org")
+
+
+def test_rhtl_zip_only_sdist_is_resolved(tmp_path: Path):
+    """A .zip-only sdist advertised in the RHTL index must resolve."""
+    archive = b"zip sdist bytes"
+    index_url = "https://rhtl.example/simple/graphviz/"
+    archive_url = "https://rhtl.example/files/graphviz-0.20.3.zip"
+    index = {
+        "files": [
+            {
+                "filename": "graphviz-0.20.3.zip",
+                "url": archive_url,
+                "hashes": {"sha256": hashlib.sha256(archive).hexdigest()},
+                "size": len(archive),
+                "provenance": None,
+            }
+        ]
+    }
+
+    def handler(request):
+        if str(request.url) == index_url:
+            return httpx.Response(
+                200,
+                content=json.dumps(index).encode(),
+                headers={"content-type": "application/json"},
+                request=request,
+            )
+        if str(request.url) == archive_url:
+            return httpx.Response(200, content=archive, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    fetcher = SdistSourceFetcher(
+        "https://rhtl.example/simple", "https://pypi.example/pypi", client=client
+    )
+    dest, selected, _ = fetcher.fetch("graphviz", "0.20.3", tmp_path, registries="rhtl")
+    assert selected.registry == "rhtl"
+    assert dest.name == "graphviz-0.20.3.zip"
+    assert dest.read_bytes() == archive
