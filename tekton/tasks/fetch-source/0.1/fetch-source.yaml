@@ -66,7 +66,7 @@ spec:
         readOnly: true
   steps:
     - name: fetch-sdist
-      image: quay.io/light-factory/taisce-cuan:latest@sha256:82c5fcb318d01747635b6f43f012be6d1f6cd84a471419e68d74c09469ac779d
+      image: quay.io/light-factory/taisce-cuan:latest@sha256:f45499699391061f7f57036b27803dc0b170de4c704ff69cf1081ebca593c298
       computeResources:
         limits:
           memory: 256Mi
